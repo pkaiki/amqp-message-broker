@@ -117,11 +117,10 @@ static int publish(struct session *session, struct amqp_args args, struct amqp_f
         return channel_error(session, 406, "PRECONDITION_FAILED - publish via the default exchange without flags",
                              AMQP_BASIC, BASIC_PUBLISH);
 
-    uint8_t *body;
-    uint32_t size;
-    if (basic_read_content(session->fd, session->frame_max, SESSION_CHANNEL, frame, &body, &size) < 0) {
+    struct message_content content;
+    if (basic_read_content(session->fd, session->frame_max, SESSION_CHANNEL, frame, &content) < 0) {
         if (errno == EMSGSIZE)
-            return channel_error(session, 311, "CONTENT_TOO_LARGE - maximum body is 1 MiB",
+            return channel_error(session, 311, "CONTENT_TOO_LARGE - message body or properties exceed limit",
                                  AMQP_BASIC, BASIC_PUBLISH);
         if (errno == EPROTO)
             return connection_error(session, 505, "UNEXPECTED_FRAME - invalid publish content",
@@ -129,9 +128,9 @@ static int publish(struct session *session, struct amqp_args args, struct amqp_f
         return -1;
     }
 
-    int result = broker_publish(session->broker, queue, body, size);
+    int result = broker_publish(session->broker, queue, &content);
     int error = errno;
-    free(body);
+    free(content.bytes);
     if (result == 0)
         return 0;
     errno = error;
@@ -166,7 +165,7 @@ static int deliver(struct session *session)
 
     int result = basic_deliver(session->fd, session->frame_max, SESSION_CHANNEL,
                                 &session->subscription, ++session->delivery_tag, &message);
-    free(message.body);
+    free(message.content.bytes);
     if (result < 0)
         return -1;
     if (!session->subscription.no_ack) {

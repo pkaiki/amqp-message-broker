@@ -4,7 +4,43 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define BASIC_CONTENT_HEADER_SIZE 14U
+#define BASIC_CONTENT_PREFIX 12U
+
+_Static_assert(BASIC_CONTENT_PREFIX + BROKER_MAX_PROPERTIES_SIZE + AMQP_FRAME_OVERHEAD
+               == AMQP_MIN_FRAME_SIZE, "properties must fit in the minimum frame size");
+
+static bool valid_properties(const uint8_t *bytes, uint32_t size)
+{
+    enum { SHORTSTR, TABLE, OCTET, TIMESTAMP };
+    static const uint8_t types[] = {
+        SHORTSTR, SHORTSTR, TABLE,   /* content-type, content-encoding, headers */
+        OCTET, OCTET,               /* delivery-mode, priority */
+        SHORTSTR, SHORTSTR, SHORTSTR, SHORTSTR, /* correlation-id through message-id */
+        TIMESTAMP,
+        SHORTSTR, SHORTSTR, SHORTSTR, SHORTSTR, /* type through cluster-id */
+    };
+    uint16_t flags = amqp_get_u16(bytes);
+    if (flags & 3)
+        return false;
+
+    struct amqp_args args = { .next = bytes + 2, .left = size - 2 };
+    for (size_t i = 0; i < sizeof(types); i++) {
+        if (!(flags & (0x8000U >> i)))
+            continue;
+        if (types[i] == SHORTSTR) {
+            char text[AMQP_SHORTSTR_MAX + 1];
+            if (!amqp_take_shortstr(&args, text))
+                return false;
+        } else if (types[i] == TABLE) {
+            uint32_t table_size;
+            if (!amqp_take_longstr(&args, &table_size))
+                return false;
+        } else if (!amqp_take(&args, types[i] == OCTET ? 1 : 8)) {
+            return false;
+        }
+    }
+    return args.left == 0;
+}
 
 bool basic_parse_consume(struct amqp_args args, struct amqp_subscription *request)
 {
@@ -33,26 +69,37 @@ bool basic_parse_publish(struct amqp_args args, char queue[AMQP_SHORTSTR_MAX + 1
 }
 
 int basic_read_content(int fd, uint32_t frame_max, uint16_t channel,
-                       struct amqp_frame *frame, uint8_t **body, uint32_t *size)
+                       struct amqp_frame *frame, struct message_content *message)
 {
     if (amqp_read_frame(fd, frame_max, frame) < 0)
         return -1;
     if (frame->type != AMQP_CONTENT_HEADER || frame->channel != channel ||
-        frame->size < BASIC_CONTENT_HEADER_SIZE ||
+        frame->size < BASIC_CONTENT_PREFIX + 2 ||
         amqp_get_u16(frame->payload) != AMQP_BASIC ||
         amqp_get_u16(frame->payload + 2) != 0) {
         errno = EPROTO;
         return -1;
     }
     uint64_t length = amqp_get_u64(frame->payload + 4);
-    if (length > BROKER_MAX_BODY_SIZE) {
+    uint32_t properties_size = frame->size - BASIC_CONTENT_PREFIX;
+    if (length > BROKER_MAX_BODY_SIZE || properties_size > BROKER_MAX_PROPERTIES_SIZE) {
         errno = EMSGSIZE;
         return -1;
     }
-
-    uint8_t *bytes = length != 0 ? malloc((size_t)length) : NULL;
-    if (length != 0 && !bytes)
+    const uint8_t *properties = frame->payload + BASIC_CONTENT_PREFIX;
+    if (!valid_properties(properties, properties_size)) {
+        errno = EPROTO;
         return -1;
+    }
+    if (properties_size == 2)
+        properties_size = 0; /* Empty property flags use the body-only spool format. */
+
+    size_t size = (size_t)length + properties_size;
+    uint8_t *bytes = size != 0 ? malloc(size) : NULL;
+    if (size != 0 && !bytes)
+        return -1;
+    if (properties_size != 0)
+        memcpy(bytes, properties, properties_size);
     uint32_t offset = 0;
     while (offset < length) {
         if (amqp_read_frame(fd, frame_max, frame) < 0) {
@@ -65,12 +112,15 @@ int basic_read_content(int fd, uint32_t frame_max, uint16_t channel,
             errno = EPROTO;
             return -1;
         }
-        memcpy(bytes + offset, frame->payload, frame->size);
+        memcpy(bytes + properties_size + offset, frame->payload, frame->size);
         offset += frame->size;
     }
 
-    *body = bytes;
-    *size = (uint32_t)length;
+    *message = (struct message_content){
+        .bytes = bytes,
+        .properties_size = properties_size,
+        .body_size = (uint32_t)length,
+    };
     return 0;
 }
 
@@ -93,20 +143,29 @@ int basic_deliver(int fd, uint32_t frame_max, uint16_t channel,
     fields[offset++] = 0; /* The default exchange. */
     offset += amqp_put_shortstr(fields + offset, subscription->queue);
 
-    uint8_t header[BASIC_CONTENT_HEADER_SIZE] = {0};
+    const struct message_content *content = &message->content;
+    uint8_t header[BASIC_CONTENT_PREFIX + BROKER_MAX_PROPERTIES_SIZE];
     amqp_put_u16(header, AMQP_BASIC);
-    amqp_put_u64(header + 4, message->size);
+    amqp_put_u16(header + 2, 0); /* Weight. */
+    amqp_put_u64(header + 4, content->body_size);
+    uint32_t header_size = BASIC_CONTENT_PREFIX + 2;
+    if (content->properties_size == 0) {
+        amqp_put_u16(header + BASIC_CONTENT_PREFIX, 0);
+    } else {
+        memcpy(header + BASIC_CONTENT_PREFIX, content->bytes, content->properties_size);
+        header_size = BASIC_CONTENT_PREFIX + content->properties_size;
+    }
     if (amqp_write_method(fd, channel, AMQP_BASIC, BASIC_DELIVER, fields, offset) < 0 ||
-        amqp_write_frame(fd, AMQP_CONTENT_HEADER, channel, header, sizeof(header)) < 0)
+        amqp_write_frame(fd, AMQP_CONTENT_HEADER, channel, header, header_size) < 0)
         return -1;
 
     const uint32_t max_payload = frame_max - AMQP_FRAME_OVERHEAD;
-    for (uint32_t sent = 0; sent < message->size;) {
-        uint32_t amount = message->size - sent;
+    for (uint32_t sent = 0; sent < content->body_size;) {
+        uint32_t amount = content->body_size - sent;
         if (amount > max_payload)
             amount = max_payload;
         if (amqp_write_frame(fd, AMQP_CONTENT_BODY, channel,
-                             message->body + sent, amount) < 0)
+                             content->bytes + content->properties_size + sent, amount) < 0)
             return -1;
         sent += amount;
     }

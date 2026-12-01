@@ -30,8 +30,7 @@ struct broker_consumer {
 };
 
 struct broker_delivery {
-    uint8_t *body;
-    uint32_t size;
+    struct message_content content;
     bool redelivered;
 };
 
@@ -39,8 +38,8 @@ int broker_open(struct broker *broker);
 void broker_close(struct broker *broker);
 int broker_declare(struct broker *broker, const char *name, bool create,
                    struct broker_queue_info *info);
-int broker_publish(struct broker *broker, const char *name, const uint8_t *body,
-                   uint32_t size);
+int broker_publish(struct broker *broker, const char *name,
+                   const struct message_content *content);
 int broker_subscribe(struct broker *broker, const char *name, int client_fd,
                      struct broker_consumer *consumer);
 int broker_receive(struct broker *broker, struct broker_consumer *consumer,

@@ -155,12 +155,12 @@ int broker_declare(struct broker *broker, const char *name, bool create,
     return queue ? 0 : -1;
 }
 
-int broker_publish(struct broker *broker, const char *name, const uint8_t *body,
-                   uint32_t size)
+int broker_publish(struct broker *broker, const char *name,
+                   const struct message_content *content)
 {
     pthread_mutex_lock(&broker->lock);
     struct broker_queue *queue = get_queue(broker, name, false);
-    int status = queue ? spool_publish(&queue->spool, body, size) : -1;
+    int status = queue ? spool_publish(&queue->spool, content) : -1;
     if (status == 0)
         dispatch(queue);
     pthread_mutex_unlock(&broker->lock);
@@ -212,16 +212,20 @@ int broker_receive(struct broker *broker, struct broker_consumer *consumer,
     }
 
     /* The consumer owns this record until it acknowledges or disconnects. */
-    uint8_t *body = malloc(message->size ? message->size : 1);
-    if (!body)
+    uint32_t size = message->properties_size + message->body_size;
+    uint8_t *bytes = size != 0 ? malloc(size) : NULL;
+    if (size != 0 && !bytes)
         return -1;
-    if (spool_read(&consumer->queue->spool, message, body) < 0) {
-        free(body);
+    if (spool_read(&consumer->queue->spool, message, bytes) < 0) {
+        free(bytes);
         return -1;
     }
     *delivery = (struct broker_delivery){
-        .body = body,
-        .size = message->size,
+        .content = {
+            .bytes = bytes,
+            .properties_size = message->properties_size,
+            .body_size = message->body_size,
+        },
         .redelivered = message->redelivered,
     };
     return 0;

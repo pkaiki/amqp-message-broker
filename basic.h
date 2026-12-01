@@ -21,7 +21,7 @@ struct amqp_subscription {
 bool basic_parse_consume(struct amqp_args args, struct amqp_subscription *request);
 bool basic_parse_publish(struct amqp_args args, char queue[AMQP_SHORTSTR_MAX + 1]);
 int basic_read_content(int fd, uint32_t frame_max, uint16_t channel,
-                       struct amqp_frame *frame, uint8_t **body, uint32_t *size);
+                       struct amqp_frame *frame, struct message_content *message);
 int basic_consume_ok(int fd, uint16_t channel, const char *tag);
 int basic_deliver(int fd, uint32_t frame_max, uint16_t channel,
                   const struct amqp_subscription *subscription,
