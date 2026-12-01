@@ -1,27 +1,19 @@
-CC=gcc
-CFLAGS=-Wall -g
+CFLAGS ?= -O2 -g
+CFLAGS += -Wall
 
-OBJS=operations.o start.o program.o queue.o protocol_header.o connection.o channel.o basic.o frame.o
-MAIN=main.c
+OBJECTS = main.o operations.o start.o program.o queue.o protocol_header.o connection.o channel.o basic.o frame.o
 
 all: program
 
-.PHONY: clean
+.PHONY: all clean
 
-program: ${OBJS}
-	${CC} ${CFLAGS} -o program ${MAIN} ${OBJS}
+program: $(OBJECTS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-operations.o: operations.h
-start.o: start.h operations.h program.h queue.h protocol_header.h connection.h channel.h frame.h
-program.o: program.h operations.h
-queue.o: queue.h operations.h
-protocol_header.o: protocol_header.h operations.h
-connection.o: connection.h operations.h frame.h
-channel.o: channel.h operations.h frame.h
-basic.o: basic.h operations.h frame.h
-frame.o: frame.h operations.h
+%.o: %.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 clean:
-	@rm -f *.o
-	@rm -f program
-	rm -r filas
+	$(RM) program $(OBJECTS) $(OBJECTS:.o=.d)
+
+-include $(OBJECTS:.o=.d)

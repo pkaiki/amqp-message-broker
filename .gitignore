@@ -1,0 +1,5 @@
+/program
+/*.o
+/*.d
+/filas/
+__pycache__/
