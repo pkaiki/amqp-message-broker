@@ -32,8 +32,7 @@ struct session {
 
 static void reset_channel(struct session *session)
 {
-    if (session->consumer.notify_fd >= 0)
-        broker_unsubscribe(session->broker, &session->consumer);
+    broker_unsubscribe(session->broker, &session->consumer, false);
     session->awaiting_ack = false;
     session->delivery_tag = 0;
     session->channel = CHANNEL_CLOSED;
@@ -94,7 +93,7 @@ static int declare_queue(struct session *session, struct amqp_args args)
 static int subscribe(struct session *session, struct amqp_args args)
 {
     struct amqp_subscription subscription;
-    if (!basic_parse_consume(args, &subscription) || session->consumer.notify_fd >= 0)
+    if (!basic_parse_consume(args, &subscription) || session->consumer.queue)
         return channel_error(session, 406, "PRECONDITION_FAILED - one consumer with supported options",
                              AMQP_BASIC, BASIC_CONSUME);
 
@@ -107,7 +106,23 @@ static int subscribe(struct session *session, struct amqp_args args)
     session->subscription = subscription;
     if (subscription.no_wait)
         return 0;
-    return basic_consume_ok(session->fd, SESSION_CHANNEL, subscription.tag);
+    return basic_consumer_reply(session->fd, SESSION_CHANNEL, BASIC_CONSUME_OK, subscription.tag);
+}
+
+static int cancel_consumer(struct session *session, struct amqp_args args)
+{
+    char tag[AMQP_SHORTSTR_MAX + 1];
+    if (!amqp_take_shortstr(&args, tag) || args.left != 1 || (args.next[0] & ~1))
+        return channel_error(session, 406, "PRECONDITION_FAILED - invalid cancel options",
+                             AMQP_BASIC, BASIC_CANCEL);
+
+    if (session->consumer.notify_fd >= 0 && strcmp(tag, session->subscription.tag) == 0) {
+        /* Cancel stops future deliveries. The client can still ack a delivered message. */
+        broker_unsubscribe(session->broker, &session->consumer, session->awaiting_ack);
+    }
+    if (args.next[0] != 0)
+        return 0;
+    return basic_consumer_reply(session->fd, SESSION_CHANNEL, BASIC_CANCEL_OK, tag);
 }
 
 static int publish(struct session *session, struct amqp_args args, struct amqp_frame *frame)
@@ -209,6 +224,8 @@ static int handle_channel(struct session *session, struct amqp_frame *frame,
         return declare_queue(session, args);
     case METHOD_KEY(AMQP_BASIC, BASIC_CONSUME):
         return subscribe(session, args);
+    case METHOD_KEY(AMQP_BASIC, BASIC_CANCEL):
+        return cancel_consumer(session, args);
     case METHOD_KEY(AMQP_BASIC, BASIC_PUBLISH):
         return publish(session, args, frame);
     case METHOD_KEY(AMQP_BASIC, BASIC_ACK):

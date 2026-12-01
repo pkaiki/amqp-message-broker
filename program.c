@@ -238,24 +238,40 @@ int broker_ack(struct broker *broker, struct broker_consumer *consumer)
     int status = spool_ack(&queue->spool, consumer->message);
     if (status == 0) {
         consumer->message = NULL;
-        add_waiting(queue, consumer);
-        dispatch(queue);
+        if (consumer->notify_fd >= 0) {
+            add_waiting(queue, consumer);
+            dispatch(queue);
+        } else {
+            consumer->queue = NULL;
+        }
     }
     pthread_mutex_unlock(&broker->lock);
     return status;
 }
 
-void broker_unsubscribe(struct broker *broker, struct broker_consumer *consumer)
+void broker_unsubscribe(struct broker *broker, struct broker_consumer *consumer,
+                        bool keep_delivery)
 {
-    pthread_mutex_lock(&broker->lock);
     struct broker_queue *queue = consumer->queue;
-    remove_waiting(queue, consumer);
-    if (consumer->message)
-        spool_requeue(&queue->spool, consumer->message);
-    queue->consumers--;
+    if (!queue)
+        return;
+
+    pthread_mutex_lock(&broker->lock);
+    int notify = consumer->notify_fd;
+    if (notify >= 0) {
+        remove_waiting(queue, consumer);
+        queue->consumers--;
+        consumer->notify_fd = -1;
+    }
+    if (!keep_delivery) {
+        if (consumer->message)
+            spool_requeue(&queue->spool, consumer->message);
+        consumer->message = NULL;
+        consumer->queue = NULL;
+    }
     dispatch(queue);
     pthread_mutex_unlock(&broker->lock);
 
-    close(consumer->notify_fd);
-    *consumer = (struct broker_consumer){ .notify_fd = -1 };
+    if (notify >= 0)
+        close(notify);
 }

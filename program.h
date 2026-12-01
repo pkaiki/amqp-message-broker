@@ -45,4 +45,5 @@ int broker_subscribe(struct broker *broker, const char *name, int client_fd,
 int broker_receive(struct broker *broker, struct broker_consumer *consumer,
                    struct broker_delivery *delivery);
 int broker_ack(struct broker *broker, struct broker_consumer *consumer);
-void broker_unsubscribe(struct broker *broker, struct broker_consumer *consumer);
+void broker_unsubscribe(struct broker *broker, struct broker_consumer *consumer,
+                        bool keep_delivery);

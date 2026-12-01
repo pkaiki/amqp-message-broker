@@ -124,11 +124,11 @@ int basic_read_content(int fd, uint32_t frame_max, uint16_t channel,
     return 0;
 }
 
-int basic_consume_ok(int fd, uint16_t channel, const char *tag)
+int basic_consumer_reply(int fd, uint16_t channel, uint16_t method, const char *tag)
 {
     uint8_t fields[1 + AMQP_SHORTSTR_MAX];
     size_t size = amqp_put_shortstr(fields, tag);
-    return amqp_write_method(fd, channel, AMQP_BASIC, BASIC_CONSUME_OK, fields, size);
+    return amqp_write_method(fd, channel, AMQP_BASIC, method, fields, size);
 }
 
 int basic_deliver(int fd, uint32_t frame_max, uint16_t channel,
