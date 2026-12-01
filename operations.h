@@ -1,10 +1,8 @@
 #pragma once
 
-#include <stdio.h>
-#include <unistd.h>
-#include <stdint.h>
-#include <assert.h>
+#include <stddef.h>
 
-#define read_exact read
-#define write_exact write
 #define MAXLINE 4096
+
+int read_exact(int fd, void *buffer, size_t length);
+int write_exact(int fd, const void *buffer, size_t length);

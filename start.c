@@ -5,7 +5,7 @@ void start(int fd){
   int operation;
   char data[MAXLINE+1];
  
-	protocol_header(fd);
+	if (protocol_header(fd) < 0) return;
 	connection_start(fd);
   read_connection_start_ok(fd);
 	connection_tune(fd);

@@ -10,20 +10,20 @@ int read_AMQP_frame(int fd, char data[]){
 	uint8_t payload[MAXLINE+1];
 	uint8_t frame_end;
 
-	if(read_exact(fd, buffer8, sizeof(uint8_t)) != 1){
+	if(read_exact(fd, buffer8, sizeof(uint8_t)) < 0){
     return 0;
   }
 	type = *((uint8_t*)buffer8);
 
-	read_exact(fd, buffer16, sizeof(uint16_t));
+	if (read_exact(fd, buffer16, sizeof(uint16_t)) < 0) return 0;
 	channel = ntohs(*((uint16_t*)buffer16));
 
-	read_exact(fd, buffer32, sizeof(uint32_t));
+	if (read_exact(fd, buffer32, sizeof(uint32_t)) < 0) return 0;
 	payload_size = ntohl(*((uint32_t*)buffer32));
 
-	read_exact(fd, payload, payload_size);
+	if (payload_size > MAXLINE || read_exact(fd, payload, payload_size) < 0) return 0;
 
-	read_exact(fd, buffer8, sizeof(uint8_t));
+	if (read_exact(fd, buffer8, sizeof(uint8_t)) < 0) return 0;
 	frame_end = *((uint8_t*)buffer8);
 
   if(type == 1) return treat_method(payload, data);

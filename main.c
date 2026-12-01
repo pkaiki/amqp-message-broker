@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <signal.h>
 #include <string.h>
 #include <netdb.h>
 #include <sys/types.h>
@@ -69,6 +70,8 @@ int main (int argc, char **argv) {
         fprintf(stderr,"Vai rodar um servidor de echo na porta <Porta> TCP\n");
         exit(1);
     }
+
+    signal(SIGPIPE, SIG_IGN);
 
     /* Criação de um socket. É como se fosse um descritor de arquivo.
      * É possível fazer operações como read, write e close. Neste caso o

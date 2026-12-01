@@ -1,27 +1,40 @@
 #include "operations.h"
 
-/*
-int read_exact(int fd, void* buf, size_t to_read){
-        size_t read_so_far = 0;
-        while(1){
-                size_t cur_read = read(fd, buf, to_read-read_so_far);
-                if(cur_read == -1) return -1;
-                if(cur_read == 0) return -1;
+#include <errno.h>
+#include <unistd.h>
 
-                read_so_far += cur_read;
-                if(read_so_far == cur_read) return 0;
+int read_exact(int fd, void *buffer, size_t length)
+{
+    unsigned char *next = buffer;
+    while (length != 0) {
+        ssize_t count = read(fd, next, length);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0) {
+            if (count == 0)
+                errno = EIO;
+            return -1;
         }
+        next += count;
+        length -= (size_t)count;
+    }
+    return 0;
 }
 
-int write_exact(int fd, void* buf, size_t to_write){
-        size_t write_so_far = 0;
-        while(1){
-                size_t cur_write = write(fd, buf, to_write-write_so_far);
-                if(cur_write == -1) return -1;
-                if(cur_write == 0) return -1;
-
-                write_so_far += cur_write;
-                if(write_so_far == cur_write) return 0;
+int write_exact(int fd, const void *buffer, size_t length)
+{
+    const unsigned char *next = buffer;
+    while (length != 0) {
+        ssize_t count = write(fd, next, length);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0) {
+            if (count == 0)
+                errno = EIO;
+            return -1;
         }
+        next += count;
+        length -= (size_t)count;
+    }
+    return 0;
 }
-*/
