@@ -5,13 +5,9 @@ void start(int fd){
   int operation;
   char data[MAXLINE+1];
  
-	if (protocol_header(fd) < 0) return;
-	connection_start(fd);
-  read_connection_start_ok(fd);
-	connection_tune(fd);
-	read_connection_tune_ok(fd);
-	read_connection_open(fd);
-	connection_open_ok(fd);
+  struct amqp_frame frame;
+  uint32_t frame_max;
+  if (amqp_negotiate(fd, &frame, &frame_max) < 0) return;
   read_channel_open(fd);
 	channel_open_ok(fd);
 
@@ -35,6 +31,5 @@ void start(int fd){
 
   read_channel_close(fd);
 	channel_close_ok(fd);
-  read_connection_close(fd);
-	connection_close_ok(fd);	
+  if (read_connection_close(fd) == 0) connection_close_ok(fd);
 }

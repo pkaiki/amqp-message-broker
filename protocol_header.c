@@ -1,4 +1,5 @@
 #include "protocol_header.h"
+#include "operations.h"
 
 #include <string.h>
 

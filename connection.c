@@ -1,92 +1,119 @@
 #include "connection.h"
+#include "protocol_header.h"
 
-const char *CONNECTION_START = 
-	"\x01\x00\x00\x00\x00\x01\xff\x00\x0a\x00\x0a\x00\x09\x00\x00\x01"
-	"\xda\x0c\x63\x61\x70\x61\x62\x69\x6c\x69\x74\x69\x65\x73\x46\x00"
-	"\x00\x00\xc7\x12\x70\x75\x62\x6c\x69\x73\x68\x65\x72\x5f\x63\x6f"
-	"\x6e\x66\x69\x72\x6d\x73\x74\x01\x1a\x65\x78\x63\x68\x61\x6e\x67"
-	"\x65\x5f\x65\x78\x63\x68\x61\x6e\x67\x65\x5f\x62\x69\x6e\x64\x69"
-	"\x6e\x67\x73\x74\x01\x0a\x62\x61\x73\x69\x63\x2e\x6e\x61\x63\x6b"
-	"\x74\x01\x16\x63\x6f\x6e\x73\x75\x6d\x65\x72\x5f\x63\x61\x6e\x63"
-	"\x65\x6c\x5f\x6e\x6f\x74\x69\x66\x79\x74\x01\x12\x63\x6f\x6e\x6e"
-	"\x65\x63\x74\x69\x6f\x6e\x2e\x62\x6c\x6f\x63\x6b\x65\x64\x74\x01"
-	"\x13\x63\x6f\x6e\x73\x75\x6d\x65\x72\x5f\x70\x72\x69\x6f\x72\x69"
-	"\x74\x69\x65\x73\x74\x01\x1c\x61\x75\x74\x68\x65\x6e\x74\x69\x63"
-	"\x61\x74\x69\x6f\x6e\x5f\x66\x61\x69\x6c\x75\x72\x65\x5f\x63\x6c"
-	"\x6f\x73\x65\x74\x01\x10\x70\x65\x72\x5f\x63\x6f\x6e\x73\x75\x6d"
-	"\x65\x72\x5f\x71\x6f\x73\x74\x01\x0f\x64\x69\x72\x65\x63\x74\x5f"
-	"\x72\x65\x70\x6c\x79\x5f\x74\x6f\x74\x01\x0c\x63\x6c\x75\x73\x74"
-	"\x65\x72\x5f\x6e\x61\x6d\x65\x53\x00\x00\x00\x18\x72\x61\x62\x61"
-	"\x69\x74\x40\x72\x6b\x61\x69\x6b\x69\x2d\x56\x69\x72\x74\x75\x61"
-	"\x6c\x42\x6f\x78\x09\x63\x6f\x70\x79\x72\x69\x67\x68\x74\x53\x00"
-	"\x00\x00\x37\x43\x6f\x70\x79\x72\x69\x67\x68\x74\x20\x28\x63\x29"
-	"\x20\x32\x30\x30\x37\x2d\x32\x30\x32\x32\x20\x56\x4d\x77\x61\x72"
-	"\x65\x2c\x20\x49\x6e\x63\x2e\x20\x6f\x72\x20\x69\x74\x73\x20\x61"
-	"\x66\x66\x69\x6c\x69\x61\x74\x65\x73\x2e\x0b\x69\x6e\x66\x6f\x72"
-	"\x6d\x61\x74\x69\x6f\x6e\x53\x00\x00\x00\x39\x4c\x69\x63\x65\x6e"
-	"\x73\x65\x64\x20\x75\x6e\x64\x65\x72\x20\x74\x68\x65\x20\x4d\x50"
-	"\x4c\x20\x32\x2e\x30\x2e\x20\x57\x65\x62\x73\x69\x74\x65\x3a\x20"
-	"\x68\x74\x74\x70\x73\x3a\x2f\x2f\x72\x61\x62\x62\x69\x74\x6d\x71"
-	"\x2e\x63\x6f\x6d\x08\x70\x6c\x61\x74\x66\x6f\x72\x6d\x53\x00\x00"
-	"\x00\x11\x45\x72\x6c\x61\x6e\x67\x2f\x4f\x54\x50\x20\x32\x34\x2e"
-	"\x32\x2e\x31\x07\x70\x72\x6f\x64\x75\x63\x74\x53\x00\x00\x00\x08"
-	"\x52\x61\x62\x62\x69\x74\x4d\x51\x07\x76\x65\x72\x73\x69\x6f\x6e"
-	"\x53\x00\x00\x00\x06\x33\x2e\x39\x2e\x31\x33\x00\x00\x00\x0e\x41"
-	"\x4d\x51\x50\x4c\x41\x49\x4e\x20\x50\x4c\x41\x49\x4e\x00\x00\x00"
-	"\x05\x65\x6e\x5f\x55\x53\xce";
+#include <string.h>
 
-// 16 * 32 + 7 = 519
-const int CONNECTION_START_SIZE = 519;
-
-const char *CONNECTION_TUNE = 
-	"\x01\x00\x00\x00\x00\x00\x0c\x00\x0a\x00\x1e\x00\x00\x00\x02\x00"
-	"\x00\x00\x00\xce";
-
-// 16 + 4 = 20
-const int CONNECTION_TUNE_SIZE = 20;
-
-const char* CONNECTION_OPEN_OK = 
-	"\x01\x00\x00\x00\x00\x00\x05\x00\x0a\x00\x29\x00\xce";
-
-const int CONNECTION_OPEN_OK_SIZE = 13;
-
-const char* CONNECTION_CLOSE_OK =
-	"\x01\x00\x00\x00\x00\x00\x04\x00\x0a\x00\x33\xce";
-
-const int CONNECTION_CLOSE_OK_SIZE = 12;
-
-void connection_start(int fd){
-	write_exact(fd, CONNECTION_START, CONNECTION_START_SIZE);
+static int read_connection_method(int fd, uint32_t frame_max, struct amqp_frame *frame,
+                                  uint16_t method)
+{
+    if (amqp_read_frame(fd, frame_max, frame) < 0 ||
+        !amqp_method_is(frame, 0, AMQP_CONNECTION, method))
+        return -1;
+    return 0;
 }
 
-void read_connection_start_ok(int fd){
-  char queue_name[MAXLINE+1];
-	read_AMQP_frame(fd, queue_name);
+static bool authenticate(struct amqp_args args)
+{
+    static const char guest[] = "\0guest\0guest";
+    char mechanism[AMQP_SHORTSTR_MAX + 1];
+    char locale[AMQP_SHORTSTR_MAX + 1];
+    uint32_t size;
+    if (!amqp_take_longstr(&args, &size) || /* Client properties. */
+        !amqp_take_shortstr(&args, mechanism) || strcmp(mechanism, "PLAIN") != 0)
+        return false;
+    const uint8_t *response = amqp_take_longstr(&args, &size);
+    return response && size == sizeof(guest) - 1 &&
+           memcmp(response, guest, size) == 0 &&
+           amqp_take_shortstr(&args, locale) && strcmp(locale, "en_US") == 0 &&
+           args.left == 0;
 }
 
-void connection_tune(int fd){
-	write_exact(fd, CONNECTION_TUNE, CONNECTION_TUNE_SIZE);	
+static bool open_root_vhost(struct amqp_args args)
+{
+    char vhost[AMQP_SHORTSTR_MAX + 1];
+    char reserved[AMQP_SHORTSTR_MAX + 1];
+    if (!amqp_take_shortstr(&args, vhost) || strcmp(vhost, "/") != 0 ||
+        !amqp_take_shortstr(&args, reserved))
+        return false;
+    return amqp_take(&args, 1) && args.left == 0;
 }
 
-void read_connection_tune_ok(int fd){
-  char queue_name[MAXLINE+1];
-	read_AMQP_frame(fd, queue_name);
+int amqp_negotiate(int fd, struct amqp_frame *frame, uint32_t *frame_max)
+{
+    static const char start_fields[] =
+        "\x00\x09"                  /* Protocol version 0-9. */
+        "\x00\x00\x00\x00"          /* Server properties. */
+        "\x00\x00\x00\x05" "PLAIN"  /* Authentication mechanisms. */
+        "\x00\x00\x00\x05" "en_US"; /* Locales. */
+    if (protocol_header(fd) < 0 ||
+        amqp_write_method(fd, 0, AMQP_CONNECTION, CONNECTION_START,
+                          start_fields, sizeof(start_fields) - 1) < 0 ||
+        read_connection_method(fd, AMQP_MIN_FRAME_SIZE, frame, CONNECTION_START_OK) < 0)
+        return -1;
+
+    if (!authenticate(amqp_method_args(frame))) {
+        amqp_write_close(fd, 0, 403, "ACCESS_REFUSED - use PLAIN with guest/guest",
+                         AMQP_CONNECTION, CONNECTION_START_OK);
+        return -1;
+    }
+
+    uint8_t tune[8] = {0};
+    amqp_put_u16(tune, 1);
+    amqp_put_u32(tune + 2, AMQP_MAX_FRAME_SIZE);
+    if (amqp_write_method(fd, 0, AMQP_CONNECTION, CONNECTION_TUNE, tune, sizeof(tune)) < 0 ||
+        read_connection_method(fd, AMQP_MIN_FRAME_SIZE, frame, CONNECTION_TUNE_OK) < 0)
+        return -1;
+
+    struct amqp_args options = amqp_method_args(frame);
+    if (options.left != sizeof(tune) || amqp_get_u16(options.next) != 1 ||
+        amqp_get_u16(options.next + 6) != 0)
+        return -1;
+    uint32_t requested = amqp_get_u32(options.next + 2);
+    if (requested < AMQP_MIN_FRAME_SIZE || requested > AMQP_MAX_FRAME_SIZE)
+        return -1;
+    *frame_max = requested;
+
+    if (read_connection_method(fd, *frame_max, frame, CONNECTION_OPEN) < 0)
+        return -1;
+    if (!open_root_vhost(amqp_method_args(frame))) {
+        amqp_write_close(fd, 0, 403, "ACCESS_REFUSED - only the / virtual host is available",
+                         AMQP_CONNECTION, CONNECTION_OPEN);
+        return -1;
+    }
+
+    const uint8_t reserved = 0;
+    return amqp_write_method(fd, 0, AMQP_CONNECTION, CONNECTION_OPEN_OK,
+                             &reserved, sizeof(reserved));
 }
 
-void read_connection_open(int fd){
-  char queue_name[MAXLINE+1];
-	read_AMQP_frame(fd, queue_name);
+bool amqp_valid_close(struct amqp_args args)
+{
+    char reason[AMQP_SHORTSTR_MAX + 1];
+    return amqp_take(&args, 2) && amqp_take_shortstr(&args, reason) && args.left == 4;
 }
 
-void connection_open_ok(int fd){
-	write_exact(fd, CONNECTION_OPEN_OK, CONNECTION_OPEN_OK_SIZE);
+int amqp_write_close(int fd, uint16_t channel, uint16_t code, const char *reason,
+                     uint16_t failed_class, uint16_t failed_method)
+{
+    uint8_t fields[2 + 1 + AMQP_SHORTSTR_MAX + 4];
+    amqp_put_u16(fields, code);
+    size_t offset = 2 + amqp_put_shortstr(fields + 2, reason);
+    amqp_put_u16(fields + offset, failed_class);
+    amqp_put_u16(fields + offset + 2, failed_method);
+
+    uint16_t class_id = channel == 0 ? AMQP_CONNECTION : AMQP_CHANNEL;
+    uint16_t method = channel == 0 ? CONNECTION_CLOSE : 40;
+    return amqp_write_method(fd, channel, class_id, method, fields, offset + 4);
 }
 
-void read_connection_close(int fd){
-  char queue_name[MAXLINE+1];
-	read_AMQP_frame(fd, queue_name);
+int read_connection_close(int fd)
+{
+    struct amqp_frame frame;
+    return read_connection_method(fd, AMQP_MAX_FRAME_SIZE, &frame, CONNECTION_CLOSE) == 0 &&
+           amqp_valid_close(amqp_method_args(&frame)) ? 0 : -1;
 }
 
-void connection_close_ok(int fd){
-	write_exact(fd, CONNECTION_CLOSE_OK, CONNECTION_CLOSE_OK_SIZE);
+int connection_close_ok(int fd)
+{
+    return amqp_write_method(fd, 0, AMQP_CONNECTION, CONNECTION_CLOSE_OK, NULL, 0);
 }
