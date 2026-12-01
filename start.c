@@ -16,6 +16,7 @@ void start(int fd){
 	channel_open_ok(fd);
 
   operation = read_AMQP_frame(fd, queue_name);
+  if (operation < 0) return;
 
   if(operation == 1){
     queue_declare_ok(fd, queue_name);
@@ -28,8 +29,7 @@ void start(int fd){
   }
 
   if(operation == 3){
-    read_AMQP_frame(fd, data);
-    read_AMQP_frame(fd, data);
+    if (read_AMQP_frame(fd, data) != 0 || read_AMQP_frame(fd, data) != 0) return;
     PROGRAM_queue_publish(fd, queue_name, data);
   }
 
