@@ -73,7 +73,7 @@ static bool valid_queue_name(const char *name)
 static struct broker_queue *get_queue(struct broker *broker, const char *name, bool create)
 {
     if (!valid_queue_name(name)) {
-        errno = EINVAL;
+        errno = create ? EINVAL : ENOENT;
         return NULL;
     }
     for (struct broker_queue *queue = broker->queues; queue; queue = queue->next) {

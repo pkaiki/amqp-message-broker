@@ -127,9 +127,12 @@ static int cancel_consumer(struct session *session, struct amqp_args args)
 
 static int publish(struct session *session, struct amqp_args args, struct amqp_frame *frame)
 {
-    char queue[AMQP_SHORTSTR_MAX + 1];
-    if (!basic_parse_publish(args, queue))
-        return channel_error(session, 406, "PRECONDITION_FAILED - publish via the default exchange without flags",
+    struct amqp_publication publication;
+    if (!basic_parse_publish(args, &publication))
+        return channel_error(session, 406, "PRECONDITION_FAILED - unsupported publish options",
+                             AMQP_BASIC, BASIC_PUBLISH);
+    if (publication.exchange[0] != '\0')
+        return channel_error(session, 404, "NOT_FOUND - only the default exchange exists",
                              AMQP_BASIC, BASIC_PUBLISH);
 
     struct message_content content;
@@ -143,13 +146,18 @@ static int publish(struct session *session, struct amqp_args args, struct amqp_f
         return -1;
     }
 
-    int result = broker_publish(session->broker, queue, &content);
-    int error = errno;
+    int result = broker_publish(session->broker, publication.routing_key, &content);
+    if (result < 0) {
+        if (errno == ENOENT || errno == ENOTDIR) {
+            result = publication.mandatory ?
+                basic_return_unroutable(session->fd, session->frame_max, SESSION_CHANNEL,
+                                        publication.routing_key, &content) : 0;
+        } else {
+            result = storage_error(session, AMQP_BASIC, BASIC_PUBLISH);
+        }
+    }
     free(content.bytes);
-    if (result == 0)
-        return 0;
-    errno = error;
-    return storage_error(session, AMQP_BASIC, BASIC_PUBLISH);
+    return result;
 }
 
 static int acknowledge(struct session *session, struct amqp_args args)

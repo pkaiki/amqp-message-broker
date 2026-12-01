@@ -59,13 +59,16 @@ bool basic_parse_consume(struct amqp_args args, struct amqp_subscription *reques
     return true;
 }
 
-bool basic_parse_publish(struct amqp_args args, char queue[AMQP_SHORTSTR_MAX + 1])
+bool basic_parse_publish(struct amqp_args args, struct amqp_publication *request)
 {
     const uint8_t *ticket = amqp_take(&args, 2);
-    char exchange[AMQP_SHORTSTR_MAX + 1];
-    return ticket && amqp_get_u16(ticket) == 0 &&
-           amqp_take_shortstr(&args, exchange) && exchange[0] == '\0' &&
-           amqp_take_shortstr(&args, queue) && args.left == 1 && args.next[0] == 0;
+    if (!ticket || amqp_get_u16(ticket) != 0 ||
+        !amqp_take_shortstr(&args, request->exchange) ||
+        !amqp_take_shortstr(&args, request->routing_key) ||
+        args.left != 1 || (args.next[0] & ~1))
+        return false;
+    request->mandatory = (args.next[0] & 1) != 0;
+    return true;
 }
 
 int basic_read_content(int fd, uint32_t frame_max, uint16_t channel,
@@ -131,19 +134,9 @@ int basic_consumer_reply(int fd, uint16_t channel, uint16_t method, const char *
     return amqp_write_method(fd, channel, AMQP_BASIC, method, fields, size);
 }
 
-int basic_deliver(int fd, uint32_t frame_max, uint16_t channel,
-                  const struct amqp_subscription *subscription,
-                  uint64_t tag, const struct broker_delivery *message)
+static int write_content(int fd, uint32_t frame_max, uint16_t channel,
+                         const struct message_content *content)
 {
-    uint8_t fields[2 * (1 + AMQP_SHORTSTR_MAX) + 10];
-    size_t offset = amqp_put_shortstr(fields, subscription->tag);
-    amqp_put_u64(fields + offset, tag);
-    offset += 8;
-    fields[offset++] = message->redelivered;
-    fields[offset++] = 0; /* The default exchange. */
-    offset += amqp_put_shortstr(fields + offset, subscription->queue);
-
-    const struct message_content *content = &message->content;
     uint8_t header[BASIC_CONTENT_PREFIX + BROKER_MAX_PROPERTIES_SIZE];
     amqp_put_u16(header, AMQP_BASIC);
     amqp_put_u16(header + 2, 0); /* Weight. */
@@ -155,8 +148,7 @@ int basic_deliver(int fd, uint32_t frame_max, uint16_t channel,
         memcpy(header + BASIC_CONTENT_PREFIX, content->bytes, content->properties_size);
         header_size = BASIC_CONTENT_PREFIX + content->properties_size;
     }
-    if (amqp_write_method(fd, channel, AMQP_BASIC, BASIC_DELIVER, fields, offset) < 0 ||
-        amqp_write_frame(fd, AMQP_CONTENT_HEADER, channel, header, header_size) < 0)
+    if (amqp_write_frame(fd, AMQP_CONTENT_HEADER, channel, header, header_size) < 0)
         return -1;
 
     const uint32_t max_payload = frame_max - AMQP_FRAME_OVERHEAD;
@@ -170,4 +162,35 @@ int basic_deliver(int fd, uint32_t frame_max, uint16_t channel,
         sent += amount;
     }
     return 0;
+}
+
+int basic_deliver(int fd, uint32_t frame_max, uint16_t channel,
+                  const struct amqp_subscription *subscription,
+                  uint64_t tag, const struct broker_delivery *message)
+{
+    uint8_t fields[2 * (1 + AMQP_SHORTSTR_MAX) + 10];
+    size_t offset = amqp_put_shortstr(fields, subscription->tag);
+    amqp_put_u64(fields + offset, tag);
+    offset += 8;
+    fields[offset++] = message->redelivered;
+    fields[offset++] = 0; /* The default exchange. */
+    offset += amqp_put_shortstr(fields + offset, subscription->queue);
+
+    if (amqp_write_method(fd, channel, AMQP_BASIC, BASIC_DELIVER, fields, offset) < 0)
+        return -1;
+    return write_content(fd, frame_max, channel, &message->content);
+}
+
+int basic_return_unroutable(int fd, uint32_t frame_max, uint16_t channel,
+                            const char *routing_key, const struct message_content *content)
+{
+    static const char reason[] = "NO_ROUTE";
+    uint8_t fields[2 + sizeof(reason) + 1 + 1 + AMQP_SHORTSTR_MAX];
+    amqp_put_u16(fields, 312);
+    size_t offset = 2 + amqp_put_shortstr(fields + 2, reason);
+    fields[offset++] = 0; /* The default exchange. */
+    offset += amqp_put_shortstr(fields + offset, routing_key);
+    if (amqp_write_method(fd, channel, AMQP_BASIC, BASIC_RETURN, fields, offset) < 0)
+        return -1;
+    return write_content(fd, frame_max, channel, content);
 }
