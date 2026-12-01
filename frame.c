@@ -73,6 +73,11 @@ const uint8_t *amqp_take_longstr(struct amqp_args *args, uint32_t *size)
     return amqp_take(args, *size);
 }
 
+bool amqp_empty_table(struct amqp_args args)
+{
+    return args.left == 4 && amqp_get_u32(args.next) == 0;
+}
+
 size_t amqp_put_shortstr(uint8_t *bytes, const char *text)
 {
     size_t size = strlen(text);
@@ -178,38 +183,4 @@ int amqp_write_method(int fd, uint16_t channel, uint16_t class_id,
     amqp_put_u16(prefix, class_id);
     amqp_put_u16(prefix + 2, method_id);
     return write_frame(fd, AMQP_METHOD, channel, prefix, sizeof(prefix), args, size);
-}
-
-/* Adapter for the original one-operation session. */
-int read_AMQP_frame(int fd, char data[])
-{
-    struct amqp_frame frame;
-    if (amqp_read_frame(fd, AMQP_MAX_FRAME_SIZE, &frame) < 0)
-        return -1;
-
-    if (frame.type == AMQP_CONTENT_BODY) {
-        if (frame.size > MAXLINE)
-            return -1;
-        memcpy(data, frame.payload, frame.size);
-        data[frame.size] = '\0';
-        return 0;
-    }
-    int operation;
-    if (amqp_method_is(&frame, 1, AMQP_QUEUE, 10))
-        operation = 1;
-    else if (amqp_method_is(&frame, 1, AMQP_BASIC, 20))
-        operation = 2;
-    else if (amqp_method_is(&frame, 1, AMQP_BASIC, 40))
-        operation = 3;
-    else if (amqp_method_is(&frame, 1, AMQP_BASIC, 80))
-        return 4;
-    else
-        return 0;
-
-    struct amqp_args args = amqp_method_args(&frame);
-    if (!amqp_take(&args, 2))
-        return -1;
-    if (operation == 3 && (!amqp_take_shortstr(&args, data) || data[0]))
-        return -1;
-    return amqp_take_shortstr(&args, data) ? operation : -1;
 }

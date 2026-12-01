@@ -1,42 +1,28 @@
 #include "queue.h"
 
-const char* QUEUE_DECLARE_OK_1 = 
-	"\x01\x00\x01";
+bool queue_parse_declare(struct amqp_args args, struct amqp_queue_declaration *declaration)
+{
+    const uint8_t *ticket = amqp_take(&args, 2);
+    if (!ticket || amqp_get_u16(ticket) != 0 ||
+        !amqp_take_shortstr(&args, declaration->name))
+        return false;
 
-const int QUEUE_DECLARE_OK_SIZE_1 = 3;
-
-const char* QUEUE_DECLARE_OK_2 = 
-  "\x00\x32\x00\x0b";
-
-const int QUEUE_DECLARE_OK_SIZE_2 = 4;
-
-const char* QUEUE_DECLARE_OK_3 = 
-  "\x00\x00\x00\x00\x00\x00\x00\x00\xce";
-
-const int QUEUE_DECLARE_OK_SIZE_3 = 9;
-
-void queue_declare_ok(int fd, char queue_name[]){
-  char buffer[MAXLINE+1];
-  int offset = 0;
-  //queue 3 ja inclui \xce
-  uint32_t length = QUEUE_DECLARE_OK_SIZE_2 + 1 + strlen(queue_name) + QUEUE_DECLARE_OK_SIZE_3-1;
-  length = htonl(length);
-  uint8_t queue_name_size = strlen(queue_name);
-
-  memcpy(buffer + offset, QUEUE_DECLARE_OK_1, QUEUE_DECLARE_OK_SIZE_1);
-  offset += QUEUE_DECLARE_OK_SIZE_1;
-  memcpy(buffer + offset, &length, sizeof(uint32_t));
-  offset += sizeof(uint32_t);
-	memcpy(buffer + offset, QUEUE_DECLARE_OK_2, QUEUE_DECLARE_OK_SIZE_2);
-  offset += QUEUE_DECLARE_OK_SIZE_2;
-  memcpy(buffer + offset, &queue_name_size, 1);
-  offset += 1;
-  memcpy(buffer + offset, queue_name, strlen(queue_name));
-  offset += strlen(queue_name);
-  memcpy(buffer + offset, QUEUE_DECLARE_OK_3, QUEUE_DECLARE_OK_SIZE_3);
-  offset += QUEUE_DECLARE_OK_SIZE_3;
-
-	write_exact(fd, buffer, offset);
+    const uint8_t *flags = amqp_take(&args, 1);
+    /* Accept passive, durable and no-wait. All queues in this broker persist. */
+    if (!flags || (*flags & ~0x13) || !amqp_empty_table(args))
+        return false;
+    declaration->passive = (*flags & 0x01) != 0;
+    declaration->no_wait = (*flags & 0x10) != 0;
+    return true;
 }
 
-
+int queue_declare_ok(int fd, uint16_t channel, const char *name,
+                     const struct broker_queue_info *info)
+{
+    uint8_t fields[1 + AMQP_SHORTSTR_MAX + 8];
+    size_t offset = amqp_put_shortstr(fields, name);
+    amqp_put_u32(fields + offset, info->ready);
+    amqp_put_u32(fields + offset + 4, info->consumers);
+    return amqp_write_method(fd, channel, AMQP_QUEUE, QUEUE_DECLARE_OK,
+                             fields, offset + 8);
+}

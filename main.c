@@ -1,201 +1,243 @@
-/* Por Prof. Daniel Batista <batista@ime.usp.br>
- * Em 27/8/2023
- * 
- * Um código simples de um servidor de eco a ser usado como base para
- * o EP1. Ele recebe uma linha de um cliente e devolve a mesma linha.
- * Teste ele assim depois de compilar:
- * 
- * ./redes-servidor-exemplo-ep1 8000
- * 
- * Com este comando o servidor ficará escutando por conexões na porta
- * 8000 TCP (Se você quiser fazer o servidor escutar em uma porta
- * menor que 1024 você precisará ser root ou ter as permissões
- * necessáfias para rodar o código com 'sudo').
- *
- * Depois conecte no servidor via telnet. Rode em outro terminal:
- * 
- * telnet 127.0.0.1 8000
- * 
- * Escreva sequências de caracteres seguidas de ENTER. Você verá que o
- * telnet exibe a mesma linha em seguida. Esta repetição da linha é
- * enviada pelo servidor. O servidor também exibe no terminal onde ele
- * estiver rodando as linhas enviadas pelos clientes.
- * 
- * Obs.: Você pode conectar no servidor remotamente também. Basta
- * saber o endereço IP remoto da máquina onde o servidor está rodando
- * e não pode haver nenhum firewall no meio do caminho bloqueando
- * conexões na porta escolhida.
- */
-
+/* Based on the TCP echo server by Prof. Daniel Batista (27 August 2023). */
 #define _GNU_SOURCE
-#include <stdio.h>
-#include <stdlib.h>
-#include <errno.h>
-#include <signal.h>
-#include <string.h>
-#include <netdb.h>
-#include <sys/types.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <arpa/inet.h>
-#include <time.h>
-#include <unistd.h>
+#include "program.h"
 #include "start.h"
 
-#define LISTENQ 1
-#define MAXDATASIZE 100
-#define MAXLINE 4096
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/signalfd.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
 
-int main (int argc, char **argv) {
-    /* Os sockets. Um que será o socket que vai escutar pelas conexões
-     * e o outro que vai ser o socket específico de cada conexão
-     */
-    int listenfd, connfd;
-    /* Informações sobre o socket (endereço e porta) ficam nesta struct
-     */
-    struct sockaddr_in servaddr;
-    /* Retorno da função fork para saber quem é o processo filho e
-     * quem é o processo pai
-     */
-    pid_t childpid;
-    /* Armazena linhas recebidas do cliente
-     */
-    char recvline[MAXLINE + 1];
-    /* Armazena o tamanho da string lida do cliente
-     */
-    ssize_t n;
-   
-    if (argc != 2) {
-        fprintf(stderr,"Uso: %s <Porta>\n",argv[0]);
-        fprintf(stderr,"Vai rodar um servidor de echo na porta <Porta> TCP\n");
-        exit(1);
+#define MAX_CLIENTS 128
+#define SOCKET_IO_TIMEOUT_SECONDS 30
+
+struct server;
+
+struct client {
+    struct server *server;
+    int fd;
+};
+
+struct server {
+    struct broker broker;
+    pthread_mutex_t lock;
+    pthread_cond_t empty;
+    size_t active;
+    struct client clients[MAX_CLIENTS];
+};
+
+static bool parse_port(const char *text, uint16_t *port)
+{
+    if (text[0] == '\0' || text[strspn(text, "0123456789")] != '\0')
+        return false;
+    errno = 0;
+    unsigned long value = strtoul(text, NULL, 10);
+    if (errno || value == 0 || value > UINT16_MAX)
+        return false;
+    *port = (uint16_t)value;
+    return true;
+}
+
+static int listen_on(const struct sockaddr_in *address)
+{
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return -1;
+
+    const int reuse = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == 0 &&
+        bind(fd, (const struct sockaddr *)address, sizeof(*address)) == 0 &&
+        listen(fd, MAX_CLIENTS) == 0)
+        return fd;
+
+    int error = errno;
+    close(fd);
+    errno = error;
+    return -1;
+}
+
+static int shutdown_events(void)
+{
+    struct sigaction action = { .sa_handler = SIG_IGN };
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGPIPE, &action, NULL) < 0)
+        return -1;
+
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGINT);
+    sigaddset(&signals, SIGTERM);
+    int error = pthread_sigmask(SIG_BLOCK, &signals, NULL);
+    if (error != 0) {
+        errno = error;
+        return -1;
+    }
+    return signalfd(-1, &signals, SFD_CLOEXEC);
+}
+
+static void *serve_client(void *data)
+{
+    struct client *client = data;
+    struct server *server = client->server;
+    start(client->fd, &server->broker);
+
+    pthread_mutex_lock(&server->lock);
+    close(client->fd);
+    client->fd = -1;
+    if (--server->active == 0)
+        pthread_cond_signal(&server->empty);
+    pthread_mutex_unlock(&server->lock);
+    return NULL;
+}
+
+static void launch_client(struct server *server, int fd, const pthread_attr_t *attributes)
+{
+    const int no_delay = 1;
+    const struct timeval timeout = { .tv_sec = SOCKET_IO_TIMEOUT_SECONDS };
+    if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay)) < 0 ||
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0 ||
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0) {
+        perror("configure client socket");
+        close(fd);
+        return;
     }
 
-    signal(SIGPIPE, SIG_IGN);
-
-    /* Criação de um socket. É como se fosse um descritor de arquivo.
-     * É possível fazer operações como read, write e close. Neste caso o
-     * socket criado é um socket IPv4 (por causa do AF_INET), que vai
-     * usar TCP (por causa do SOCK_STREAM), já que o AMQP funciona sobre
-     * TCP, e será usado para uma aplicação convencional sobre a Internet
-     * (por causa do número 0)
-     */
-    if ((listenfd = socket(AF_INET, SOCK_STREAM, 0)) == -1) {
-        perror("socket :(\n");
-        exit(2);
-    }
-
-    /* Agora é necessário informar os endereços associados a este
-     * socket. É necessário informar o endereço / interface e a porta,
-     * pois mais adiante o socket ficará esperando conexões nesta porta
-     * e neste(s) endereços. Para isso é necessário preencher a struct
-     * servaddr. É necessário colocar lá o tipo de socket (No nosso
-     * caso AF_INET porque é IPv4), em qual endereço / interface serão
-     * esperadas conexões (Neste caso em qualquer uma -- INADDR_ANY) e
-     * qual a porta. Neste caso será a porta que foi passada como
-     * argumento no shell (atoi(argv[1])). No caso do servidor AMQP,
-     * utilize a porta padrão do protocolo que você deve descobrir
-     * lendo a especificaçao dele ou capturando os pacotes de conexões
-     * ao RabbitMQ com o Wireshark
-     */
-    bzero(&servaddr, sizeof(servaddr));
-    servaddr.sin_family      = AF_INET;
-    servaddr.sin_addr.s_addr = htonl(INADDR_ANY);
-    servaddr.sin_port        = htons(atoi(argv[1]));
-    if (bind(listenfd, (struct sockaddr *)&servaddr, sizeof(servaddr)) == -1) {
-        perror("bind :(\n");
-        exit(3);
-    }
-
-    /* Como este código é o código de um servidor, o socket será um
-     * socket que escutará por conexões. Para isto é necessário chamar
-     * a função listen que define que este é um socket de servidor que
-     * ficará esperando por conexões nos endereços definidos na função
-     * bind.
-     */
-    if (listen(listenfd, LISTENQ) == -1) {
-        perror("listen :(\n");
-        exit(4);
-    }
-
-    printf("[Servidor no ar. Aguardando conexões na porta %s]\n",argv[1]);
-    printf("[Para finalizar, pressione CTRL+c ou rode um kill ou killall]\n");
-   
-    /* O servidor no final das contas é um loop infinito de espera por
-     * conexões e processamento de cada uma individualmente
-     */
-  mkdir("filas", 0777);
-  chdir("filas");
-	for (;;) {
-        /* O socket inicial que foi criado é o socket que vai aguardar
-         * pela conexão na porta especificada. Mas pode ser que existam
-         * diversos clientes conectando no servidor. Por isso deve-se
-         * utilizar a função accept. Esta função vai retirar uma conexão
-         * da fila de conexões que foram aceitas no socket listenfd e
-         * vai criar um socket específico para esta conexão. O descritor
-         * deste novo socket é o retorno da função accept.
-         */
-        if ((connfd = accept(listenfd, (struct sockaddr *) NULL, NULL)) == -1 ) {
-            perror("accept :(\n");
-            exit(5);
+    pthread_mutex_lock(&server->lock);
+    for (size_t i = 0; i < MAX_CLIENTS; i++) {
+        struct client *client = &server->clients[i];
+        if (client->fd >= 0)
+            continue;
+        *client = (struct client){ .server = server, .fd = fd };
+        pthread_t thread;
+        int error = pthread_create(&thread, attributes, serve_client, client);
+        if (error == 0) {
+            server->active++;
+            pthread_mutex_unlock(&server->lock);
+            return;
         }
-      
-        /* Agora o servidor precisa tratar este cliente de forma
-         * separada. Para isto é criado um processo filho usando a
-         * função fork. O processo vai ser uma cópia deste. Depois da
-         * função fork, os dois processos (pai e filho) estarão no mesmo
-         * ponto do código, mas cada um terá um PID diferente. Assim é
-         * possível diferenciar o que cada processo terá que fazer. O
-         * filho tem que processar a requisição do cliente. O pai tem
-         * que voltar no loop para continuar aceitando novas conexões.
-         * Se o retorno da função fork for zero, é porque está no
-         * processo filho.
-         */
-        if ( (childpid = fork()) == 0) {
-            /**** PROCESSO FILHO ****/
-            printf("[Uma conexão aberta]\n");
-            /* Já que está no processo filho, não precisa mais do socket
-             * listenfd. Só o processo pai precisa deste socket.
-             */
-            close(listenfd);
-         
-            /* Agora pode ler do socket e escrever no socket. Isto tem
-             * que ser feito em sincronia com o cliente. Não faz sentido
-             * ler sem ter o que ler. Ou seja, neste caso está sendo
-             * considerado que o cliente vai enviar algo para o servidor.
-             * O servidor vai processar o que tiver sido enviado e vai
-             * enviar uma resposta para o cliente (Que precisará estar
-             * esperando por esta resposta) 
-             */
-
-            /* ========================================================= */
-            /* ========================================================= */
-            /*                         EP1 INÍCIO                        */
-            /* ========================================================= */
-            /* ========================================================= */
-            /* TODO: É esta parte do código que terá que ser modificada
-             * para que este servidor consiga interpretar comandos AMQP
-             */
-            start(connfd);
-            /* ========================================================= */
-            /* ========================================================= */
-            /*                         EP1 FIM                           */
-            /* ========================================================= */
-            /* ========================================================= */
-
-            /* Após ter feito toda a troca de informação com o cliente,
-             * pode finalizar o processo filho
-             */
-            printf("[Uma conexão fechada]\n");
-            exit(0);
-        }
-        else
-            /**** PROCESSO PAI ****/
-            /* Se for o pai, a única coisa a ser feita é fechar o socket
-             * connfd (ele é o socket do cliente específico que será tratado
-             * pelo processo filho)
-             */
-            close(connfd);
+        client->fd = -1;
+        fprintf(stderr, "Create client thread: %s\n", strerror(error));
+        break;
     }
-    exit(0);
+    pthread_mutex_unlock(&server->lock);
+    close(fd);
+}
+
+static int accept_clients(struct server *server, int listener, int signals,
+                          const pthread_attr_t *attributes)
+{
+    struct pollfd events[] = {
+        { .fd = listener, .events = POLLIN },
+        { .fd = signals, .events = POLLIN },
+    };
+    for (;;) {
+        if (poll(events, 2, -1) < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (events[1].revents & POLLIN)
+            return 0;
+        if (!(events[0].revents & POLLIN)) {
+            errno = EIO;
+            return -1;
+        }
+
+        int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
+        if (fd >= 0) {
+            launch_client(server, fd, attributes);
+        } else if (errno != EAGAIN && errno != EWOULDBLOCK &&
+                   errno != EINTR && errno != ECONNABORTED) {
+            return -1;
+        }
+    }
+}
+
+static void stop_clients(struct server *server)
+{
+    pthread_mutex_lock(&server->lock);
+    for (size_t i = 0; i < MAX_CLIENTS; i++) {
+        if (server->clients[i].fd >= 0)
+            shutdown(server->clients[i].fd, SHUT_RDWR);
+    }
+    while (server->active != 0)
+        pthread_cond_wait(&server->empty, &server->lock);
+    pthread_mutex_unlock(&server->lock);
+}
+
+static int run_server(const struct sockaddr_in *address, const char *host)
+{
+    struct server server = {
+        .lock = PTHREAD_MUTEX_INITIALIZER,
+        .empty = PTHREAD_COND_INITIALIZER,
+    };
+    for (size_t i = 0; i < MAX_CLIENTS; i++)
+        server.clients[i].fd = -1;
+
+    int signals = shutdown_events();
+    if (signals < 0) {
+        perror("configure shutdown signals");
+        return -1;
+    }
+    int listener = listen_on(address);
+    if (listener < 0) {
+        perror("start TCP listener");
+        close(signals);
+        return -1;
+    }
+    if (broker_open(&server.broker) < 0) {
+        perror("open queue storage at ./filas");
+        close(listener);
+        close(signals);
+        return -1;
+    }
+
+    int result = -1;
+    pthread_attr_t attributes;
+    int error = pthread_attr_init(&attributes);
+    if (error == 0) {
+        error = pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+        if (error == 0) {
+            printf("AMQP broker listening on %s:%u\n", host, (unsigned int)ntohs(address->sin_port));
+            fflush(stdout);
+            result = accept_clients(&server, listener, signals, &attributes);
+            if (result < 0)
+                perror("accept clients");
+        }
+        pthread_attr_destroy(&attributes);
+    }
+    if (error != 0)
+        fprintf(stderr, "Configure client threads: %s\n", strerror(error));
+
+    close(listener);
+    close(signals);
+    stop_clients(&server);
+    broker_close(&server.broker);
+    pthread_cond_destroy(&server.empty);
+    pthread_mutex_destroy(&server.lock);
+    return result;
+}
+
+int main(int argc, char **argv)
+{
+    uint16_t port;
+    if (argc < 2 || argc > 3 || !parse_port(argv[1], &port)) {
+        fprintf(stderr, "Usage: %s <port 1-65535> [bind-ipv4]\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+    const char *host = argc == 3 ? argv[2] : "127.0.0.1";
+    struct sockaddr_in address = { .sin_family = AF_INET, .sin_port = htons(port) };
+    if (inet_pton(AF_INET, host, &address.sin_addr) != 1) {
+        fprintf(stderr, "Invalid IPv4 address: %s\n", host);
+        return EXIT_FAILURE;
+    }
+    return run_server(&address, host) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

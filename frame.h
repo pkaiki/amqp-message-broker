@@ -23,6 +23,13 @@ enum amqp_class {
     AMQP_BASIC = 60,
 };
 
+enum channel_method {
+    CHANNEL_OPEN = 10,
+    CHANNEL_OPEN_OK = 11,
+    CHANNEL_CLOSE = 40,
+    CHANNEL_CLOSE_OK = 41,
+};
+
 struct amqp_frame {
     uint8_t type;
     uint16_t channel;
@@ -45,6 +52,7 @@ void amqp_put_u64(uint8_t *bytes, uint64_t value);
 const uint8_t *amqp_take(struct amqp_args *args, size_t size);
 bool amqp_take_shortstr(struct amqp_args *args, char text[AMQP_SHORTSTR_MAX + 1]);
 const uint8_t *amqp_take_longstr(struct amqp_args *args, uint32_t *size);
+bool amqp_empty_table(struct amqp_args args);
 size_t amqp_put_shortstr(uint8_t *bytes, const char *text);
 
 int amqp_read_frame(int fd, uint32_t frame_max, struct amqp_frame *frame);
@@ -56,5 +64,3 @@ int amqp_write_frame(int fd, uint8_t type, uint16_t channel,
                      const void *payload, uint32_t size);
 int amqp_write_method(int fd, uint16_t channel, uint16_t class_id,
                       uint16_t method_id, const void *args, uint32_t size);
-
-int read_AMQP_frame(int fd, char data[]);

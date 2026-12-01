@@ -1,18 +1,28 @@
 #pragma once
 
-#include <stdio.h>
-#include <unistd.h>
-#include <stdint.h>
-#include <string.h>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <netinet/in.h>
-#include "operations.h"
 #include "frame.h"
+#include "program.h"
 
-void basic_consume_ok(int fd);
+enum basic_method {
+    BASIC_CONSUME = 20,
+    BASIC_CONSUME_OK = 21,
+    BASIC_PUBLISH = 40,
+    BASIC_DELIVER = 60,
+    BASIC_ACK = 80,
+};
 
-void basic_deliver(int fd, char queue_name[], char data[]);
+struct amqp_subscription {
+    char queue[AMQP_SHORTSTR_MAX + 1];
+    char tag[AMQP_SHORTSTR_MAX + 1];
+    bool no_ack;
+    bool no_wait;
+};
 
-int read_basic_ack(int fd);
+bool basic_parse_consume(struct amqp_args args, struct amqp_subscription *request);
+bool basic_parse_publish(struct amqp_args args, char queue[AMQP_SHORTSTR_MAX + 1]);
+int basic_read_content(int fd, uint32_t frame_max, uint16_t channel,
+                       struct amqp_frame *frame, uint8_t **body, uint32_t *size);
+int basic_consume_ok(int fd, uint16_t channel, const char *tag);
+int basic_deliver(int fd, uint32_t frame_max, uint16_t channel,
+                  const struct amqp_subscription *subscription,
+                  uint64_t tag, const struct broker_delivery *message);

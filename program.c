@@ -1,203 +1,257 @@
 #include "program.h"
+#include "operations.h"
 
-void PROGRAM_queue_declare(int fd, char queue_name[]){
-  int info_file, queue_size_file;
-  uint32_t intitial_value_number;
-  uint32_t intitial_value_round;
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-  intitial_value_number = 0;
-  intitial_value_round = 1;
+#define MAX_OPEN_QUEUES 128U
+#define QUEUE_ROOT "filas"
 
-  mkdir(queue_name, 0777);
-  chdir(queue_name);
+struct broker_queue {
+    struct broker_queue *next;
+    struct spool spool;
+    struct broker_consumer *first_waiting;
+    struct broker_consumer *last_waiting;
+    uint32_t consumers;
+    char name[];
+};
 
-  info_file = open("info", O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR);
-  queue_size_file = open("queue_size", O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR);
+int broker_open(struct broker *broker)
+{
+    if (mkdir(QUEUE_ROOT, 0700) < 0 && errno != EEXIST)
+        return -1;
+    int root = open(QUEUE_ROOT, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (root < 0)
+        return -1;
 
-  write(info_file, &intitial_value_number, sizeof(uint32_t));
-  write(info_file, &intitial_value_round, sizeof(uint32_t));
-  write(queue_size_file, &intitial_value_number, sizeof(uint32_t));
-
-  close(info_file);
-  close(queue_size_file);
+    int error = flock(root, LOCK_EX | LOCK_NB) < 0 ? errno :
+        pthread_mutex_init(&broker->lock, NULL);
+    if (error != 0) {
+        close(root);
+        errno = error;
+        return -1;
+    }
+    broker->root = root;
+    broker->queues = NULL;
+    broker->queue_count = 0;
+    return 0;
 }
 
-void PROGRAM_queue_consume(int fd, char queue_name[]){
-  int info_file, queue_file, queue_size_file, consumer_id_list_file, consume_fifo_file, old_consumer_id_list_file;
-  uint32_t number_of_consumers, roundrobin, queue_size, data_size, pid_string_size, consumer_id_size, intitial_value;
-  char data[MAXLINE+1];
-  char consumer_id[MAXLINE+1];
-  char pid_string[MAXLINE+1];
-  pid_t pid;
-
-  chdir(queue_name);
-
-  //Aumnta o número de consumes
-  info_file = open("info", O_RDONLY);
-  read(info_file, &number_of_consumers, sizeof(uint32_t));
-  read(info_file, &roundrobin, sizeof(uint32_t));
-  close(info_file);
-  number_of_consumers++;
-  info_file = open("info", O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR);
-  write(info_file, &number_of_consumers, sizeof(uint32_t));
-  write(info_file, &roundrobin, sizeof(uint32_t));
-  close(info_file);
-
-  //Adiciona o consume na lista de ids
-  pid = getpid();
-  sprintf(pid_string, "%d", pid);
-  pid_string_size = strlen(pid_string);
-  pid_string[pid_string_size] = '\0';
-  consumer_id_list_file = open("consumer_id_list", O_WRONLY | O_CREAT | O_APPEND, S_IRUSR | S_IWUSR);
-  write(consumer_id_list_file, &pid_string_size, sizeof(uint32_t));
-  write(consumer_id_list_file, pid_string, pid_string_size);
-  close(consumer_id_list_file);
-
-  if(number_of_consumers == 1){
-    queue_size_file = open("queue_size", O_RDONLY);
-    read(queue_size_file, &queue_size, sizeof(uint32_t));
-    close(queue_size_file);
-
-    intitial_value = 0;
-
-    queue_size_file = open("queue_size", O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR);
-    write(queue_size_file, &intitial_value, sizeof(uint32_t));
-    close(queue_size_file);
-
-    if(queue_size != 0){
-      queue_file = open("queue", O_RDONLY);
-      for(int i=0; i<queue_size; i++){
-        read(queue_file, &data_size, sizeof(uint32_t));
-        read(queue_file, data, data_size);
-        data[data_size] = '\0';
-        basic_deliver(fd, queue_name, data);
-
-        if(read_basic_ack(fd) != 0){
-          PROGRAM_queue_publish(fd, queue_name, data);
-        }
-      }
-      remove("queue");
-      close(queue_file);
+void broker_close(struct broker *broker)
+{
+    while (broker->queues) {
+        struct broker_queue *queue = broker->queues;
+        broker->queues = queue->next;
+        spool_close(&queue->spool);
+        free(queue);
     }
-  }
-
-  //Round Robin
-  while(1){
-    mkfifo(pid_string, 0777);
-    consume_fifo_file = open(pid_string, O_RDONLY);
-
-    //read(consume_fifo_file, &data_size, sizeof(uint32_t));
-    read(consume_fifo_file, &data_size, sizeof(uint32_t));
-    read(consume_fifo_file, data, data_size);
-    data[data_size] = '\0';
-    unlink(pid_string);
-
-    //Arruamndo o valor do Round Robin
-    info_file = open("info", O_RDONLY);
-    read(info_file, &number_of_consumers, sizeof(uint32_t));
-    read(info_file, &roundrobin, sizeof(uint32_t));
-    close(info_file);
-    //Round Robin é indexado em 1
-    roundrobin = (roundrobin)%number_of_consumers+1;
-    info_file = open("info", O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR);
-    write(info_file, &number_of_consumers, sizeof(uint32_t));
-    write(info_file, &roundrobin, sizeof(uint32_t));
-    close(info_file);
-
-    basic_deliver(fd, queue_name, data);
-    if(read_basic_ack(fd) != 0){
-      info_file = open("info", O_RDONLY);
-      read(info_file, &number_of_consumers, sizeof(uint32_t));
-      read(info_file, &roundrobin, sizeof(uint32_t));
-      close(info_file);
-      if(roundrobin == number_of_consumers){
-        roundrobin = 1;
-      }
-      number_of_consumers--;
-      if(number_of_consumers == 0){
-        roundrobin = 1;
-      }
-      info_file = open("info", O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR);
-      write(info_file, &number_of_consumers, sizeof(uint32_t));
-      write(info_file, &roundrobin, sizeof(uint32_t));
-      close(info_file);
-      
-      rename("consumer_id_list", "old_consumer_id_list");
-      old_consumer_id_list_file = open("old_consumer_id_list", O_RDONLY);
-      consumer_id_list_file = open("consumer_id_list", O_WRONLY | O_CREAT | O_APPEND, S_IRUSR | S_IWUSR);
-      for(int i=0; i<number_of_consumers+1; i++){
-        read(old_consumer_id_list_file, &consumer_id_size, sizeof(uint32_t));
-        read(old_consumer_id_list_file, consumer_id, consumer_id_size);
-        consumer_id[consumer_id_size] = '\0';
-        if(strcmp(consumer_id, pid_string) != 0){
-          write(consumer_id_list_file, &consumer_id_size, sizeof(uint32_t));
-          write(consumer_id_list_file, consumer_id, consumer_id_size);
-        }
-      }
-      remove("old_consumer_id_list");
-      close(old_consumer_id_list_file);
-      close(consumer_id_list_file);
-
-      PROGRAM_queue_publish(fd, queue_name, data);
-      return;
-    }
-  }
+    pthread_mutex_destroy(&broker->lock);
+    close(broker->root);
 }
 
-void PROGRAM_queue_publish(int fd, char queue_name[], char data[]){
-  int info_file, queue_file, queue_size_file, consumer_id_list_file, consume_fifo_file;
-  uint32_t number_of_consumers, roundrobin, data_size, queue_size, consumer_id_size;
-  char consumer_id[MAXLINE+1];
+static bool valid_queue_name(const char *name)
+{
+    if (name[0] == '\0' || strlen(name) > BROKER_QUEUE_NAME_MAX ||
+        strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+        return false;
+    for (const unsigned char *ch = (const unsigned char *)name; *ch; ch++) {
+        if (*ch == '/' || *ch < 32 || *ch == 127)
+            return false;
+    }
+    return true;
+}
 
-  chdir(queue_name);
-
-  info_file = open("info", O_RDONLY);
-  read(info_file, &number_of_consumers, sizeof(uint32_t));
-  read(info_file, &roundrobin, sizeof(uint32_t));
-
-  // Caso nao tenha nenhum consumer, coloca na fila
-  if(number_of_consumers == 0){
-    queue_size_file = open("queue_size", O_RDONLY);
-    read(queue_size_file, &queue_size, sizeof(uint32_t));
-    close(queue_size_file);
-
-    queue_size++;
-
-    queue_size_file = open("queue_size", O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR);
-    write(queue_size_file, &queue_size, sizeof(uint32_t));
-    close(queue_size_file);
-
-    data_size = strlen(data);
-    queue_file = open("queue", O_WRONLY | O_CREAT | O_APPEND, S_IRUSR | S_IWUSR);
-    write(queue_file, &data_size, sizeof(uint32_t));
-    write(queue_file, data, strlen(data));
-    close(queue_file);
-  }
-
-  // Caso haja um consumer, escreve nele de acordo com o roundrobin
-  else{
-    consumer_id_list_file = open("consumer_id_list", O_RDONLY);
-
-    for(int i=0; i<roundrobin; i++){
-      read(consumer_id_list_file, &consumer_id_size, sizeof(uint32_t));
-      read(consumer_id_list_file, consumer_id, consumer_id_size);
+/* The broker lock protects queue state and assignments to consumers. */
+static struct broker_queue *get_queue(struct broker *broker, const char *name, bool create)
+{
+    if (!valid_queue_name(name)) {
+        errno = EINVAL;
+        return NULL;
+    }
+    for (struct broker_queue *queue = broker->queues; queue; queue = queue->next) {
+        if (strcmp(queue->name, name) == 0)
+            return queue;
+    }
+    if (broker->queue_count >= MAX_OPEN_QUEUES) {
+        errno = ENOSPC;
+        return NULL;
     }
 
-    consumer_id[consumer_id_size] = '\0';
-
-    close(consumer_id_list_file);
-
-    consume_fifo_file = open(consumer_id, O_WRONLY);
-    data_size = strlen(data);
-
-    if(write(consume_fifo_file, &data_size, sizeof(uint32_t)) < 0){
-      printf("A error occurred\n");
+    struct broker_queue *queue = calloc(1, sizeof(*queue) + strlen(name) + 1);
+    if (!queue)
+        return NULL;
+    if (spool_open(&queue->spool, broker->root, name, create) < 0) {
+        free(queue);
+        return NULL;
     }
-    if(write(consume_fifo_file, data, data_size) == -1){
-      perror("write failed");
-    }
-    close(consume_fifo_file);
-  }
+    strcpy(queue->name, name);
+    queue->next = broker->queues;
+    broker->queues = queue;
+    broker->queue_count++;
+    return queue;
+}
 
-  close(info_file);
+static void add_waiting(struct broker_queue *queue, struct broker_consumer *consumer)
+{
+    consumer->next = NULL;
+    if (queue->last_waiting)
+        queue->last_waiting->next = consumer;
+    else
+        queue->first_waiting = consumer;
+    queue->last_waiting = consumer;
+}
+
+static void remove_waiting(struct broker_queue *queue, struct broker_consumer *consumer)
+{
+    struct broker_consumer **link = &queue->first_waiting;
+    struct broker_consumer *previous = NULL;
+    while (*link && *link != consumer) {
+        previous = *link;
+        link = &previous->next;
+    }
+    if (*link) {
+        *link = consumer->next;
+        if (queue->last_waiting == consumer)
+            queue->last_waiting = previous;
+        consumer->next = NULL;
+    }
+}
+
+static void dispatch(struct broker_queue *queue)
+{
+    while (queue->first_waiting && queue->spool.ready != 0) {
+        struct broker_consumer *consumer = queue->first_waiting;
+        remove_waiting(queue, consumer);
+
+        /* The reader takes the broker lock before reading the assignment. */
+        const uint64_t wake = 1;
+        if (write_exact(consumer->notify_fd, &wake, sizeof(wake)) < 0) {
+            perror("notify consumer");
+            shutdown(consumer->client_fd, SHUT_RDWR);
+            continue;
+        }
+        consumer->message = spool_take(&queue->spool);
+    }
+}
+
+int broker_declare(struct broker *broker, const char *name, bool create,
+                   struct broker_queue_info *info)
+{
+    pthread_mutex_lock(&broker->lock);
+    struct broker_queue *queue = get_queue(broker, name, create);
+    if (queue) {
+        info->ready = queue->spool.ready;
+        info->consumers = queue->consumers;
+    }
+    pthread_mutex_unlock(&broker->lock);
+    return queue ? 0 : -1;
+}
+
+int broker_publish(struct broker *broker, const char *name, const uint8_t *body,
+                   uint32_t size)
+{
+    pthread_mutex_lock(&broker->lock);
+    struct broker_queue *queue = get_queue(broker, name, false);
+    int status = queue ? spool_publish(&queue->spool, body, size) : -1;
+    if (status == 0)
+        dispatch(queue);
+    pthread_mutex_unlock(&broker->lock);
+    return status;
+}
+
+int broker_subscribe(struct broker *broker, const char *name, int client_fd,
+                     struct broker_consumer *consumer)
+{
+    int notify = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (notify < 0)
+        return -1;
+
+    pthread_mutex_lock(&broker->lock);
+    struct broker_queue *queue = get_queue(broker, name, false);
+    int error = errno;
+    if (queue) {
+        *consumer = (struct broker_consumer){
+            .queue = queue,
+            .notify_fd = notify,
+            .client_fd = client_fd,
+        };
+        queue->consumers++;
+        add_waiting(queue, consumer);
+        dispatch(queue);
+    }
+    pthread_mutex_unlock(&broker->lock);
+
+    if (queue)
+        return 0;
+    close(notify);
+    errno = error;
+    return -1;
+}
+
+int broker_receive(struct broker *broker, struct broker_consumer *consumer,
+                   struct broker_delivery *delivery)
+{
+    uint64_t wake;
+    if (read_exact(consumer->notify_fd, &wake, sizeof(wake)) < 0)
+        return -1;
+
+    pthread_mutex_lock(&broker->lock);
+    const struct stored_message *message = consumer->message;
+    pthread_mutex_unlock(&broker->lock);
+    if (!message) {
+        errno = EIO;
+        return -1;
+    }
+
+    /* The consumer owns this record until it acknowledges or disconnects. */
+    uint8_t *body = malloc(message->size ? message->size : 1);
+    if (!body)
+        return -1;
+    if (spool_read(&consumer->queue->spool, message, body) < 0) {
+        free(body);
+        return -1;
+    }
+    *delivery = (struct broker_delivery){
+        .body = body,
+        .size = message->size,
+        .redelivered = message->redelivered,
+    };
+    return 0;
+}
+
+int broker_ack(struct broker *broker, struct broker_consumer *consumer)
+{
+    pthread_mutex_lock(&broker->lock);
+    struct broker_queue *queue = consumer->queue;
+    int status = spool_ack(&queue->spool, consumer->message);
+    if (status == 0) {
+        consumer->message = NULL;
+        add_waiting(queue, consumer);
+        dispatch(queue);
+    }
+    pthread_mutex_unlock(&broker->lock);
+    return status;
+}
+
+void broker_unsubscribe(struct broker *broker, struct broker_consumer *consumer)
+{
+    pthread_mutex_lock(&broker->lock);
+    struct broker_queue *queue = consumer->queue;
+    remove_waiting(queue, consumer);
+    if (consumer->message)
+        spool_requeue(&queue->spool, consumer->message);
+    queue->consumers--;
+    dispatch(queue);
+    pthread_mutex_unlock(&broker->lock);
+
+    close(consumer->notify_fd);
+    *consumer = (struct broker_consumer){ .notify_fd = -1 };
 }

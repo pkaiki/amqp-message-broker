@@ -102,15 +102,8 @@ int amqp_write_close(int fd, uint16_t channel, uint16_t code, const char *reason
     amqp_put_u16(fields + offset + 2, failed_method);
 
     uint16_t class_id = channel == 0 ? AMQP_CONNECTION : AMQP_CHANNEL;
-    uint16_t method = channel == 0 ? CONNECTION_CLOSE : 40;
+    uint16_t method = channel == 0 ? CONNECTION_CLOSE : CHANNEL_CLOSE;
     return amqp_write_method(fd, channel, class_id, method, fields, offset + 4);
-}
-
-int read_connection_close(int fd)
-{
-    struct amqp_frame frame;
-    return read_connection_method(fd, AMQP_MAX_FRAME_SIZE, &frame, CONNECTION_CLOSE) == 0 &&
-           amqp_valid_close(amqp_method_args(&frame)) ? 0 : -1;
 }
 
 int connection_close_ok(int fd)

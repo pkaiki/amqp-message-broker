@@ -1,109 +1,114 @@
 #include "basic.h"
 
-uint64_t htonll(uint64_t value){
-  union {
-    uint64_t ll;
-    uint8_t c[8];
-  } test = { 0x0102030405060708ULL };
-  if (test.c[0] == 0x01){
-    return value;
-  }
-  else {
-    return (((uint64_t)htonl((uint32_t)(value & 0xFFFFFFFF))) << 32) |
-       htonl((uint32_t)(value >> 32));
-  }
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define BASIC_CONTENT_HEADER_SIZE 14U
+
+bool basic_parse_consume(struct amqp_args args, struct amqp_subscription *request)
+{
+    const uint8_t *ticket = amqp_take(&args, 2);
+    if (!ticket || amqp_get_u16(ticket) != 0 ||
+        !amqp_take_shortstr(&args, request->queue) ||
+        !amqp_take_shortstr(&args, request->tag))
+        return false;
+
+    const uint8_t *flags = amqp_take(&args, 1);
+    /* Support no-ack (bit 1) and no-wait (bit 3). */
+    if (!flags || (*flags & ~0x0a) || !amqp_empty_table(args))
+        return false;
+    request->no_ack = (*flags & 0x02) != 0;
+    request->no_wait = (*flags & 0x08) != 0;
+    return true;
 }
 
-const char* BASIC_CONSUME_OK =
-  "\x01\x00\x01\x00\x00\x00\x24\x00\x3c\x00\x15\x1f\x61\x6d\x71\x2e"
-  "\x63\x74\x61\x67\x2d\x55\x5a\x4b\x54\x45\x70\x45\x49\x57\x41\x69"
-  "\x46\x2d\x2d\x48\x78\x72\x72\x73\x70\x4f\x67\xce";
-
-//16*2 + 12 = 44
-const int BASIC_CONSUME_OK_SIZE = 44;
-
-const char* BASIC_DELIVER_1 =
-  "\x01\x00\x01";
-
-const char* BASIC_DELIVER_2 =
-  "\x00\x3c\x00\x3c\x1f\x61\x6d\x71\x2e"
-  "\x63\x74\x61\x67\x2d\x2d\x77\x48\x58\x30\x7a\x6d\x30\x78\x37\x6b"
-  "\x61\x75\x31\x45\x42\x32\x77\x6b\x4b\x75\x67\x00\x00\x00\x00\x00"
-  "\x00\x00\x01\x00";
-
-//3
-const int BASIC_DELIVER_SIZE_1 = 3;
-
-//9 + 2*16 + 6 = 47
-const int BASIC_DELIVER_SIZE_2 = 45;
-
-const char* BASIC_DELIVER_CONTENT_HEADER_1 = 
-  "\x02\x00\x01\x00\x00\x00\x0f\x00\x3c\x00\x00";
-
-const int BASIC_DELIVER_CONTENT_HEADER_SIZE_1 = 11;
-
-const char* BASIC_DELIVER_CONTENT_HEADER_2 = 
-  "\x10\x00\x01\xce";
-
-const int BASIC_DELIVER_CONTENT_HEADER_SIZE_2 = 4;
-
-void basic_consume_ok(int fd){
-	write_exact(fd, BASIC_CONSUME_OK, BASIC_CONSUME_OK_SIZE);
+bool basic_parse_publish(struct amqp_args args, char queue[AMQP_SHORTSTR_MAX + 1])
+{
+    const uint8_t *ticket = amqp_take(&args, 2);
+    char exchange[AMQP_SHORTSTR_MAX + 1];
+    return ticket && amqp_get_u16(ticket) == 0 &&
+           amqp_take_shortstr(&args, exchange) && exchange[0] == '\0' &&
+           amqp_take_shortstr(&args, queue) && args.left == 1 && args.next[0] == 0;
 }
 
-const char end = '\xce';
+int basic_read_content(int fd, uint32_t frame_max, uint16_t channel,
+                       struct amqp_frame *frame, uint8_t **body, uint32_t *size)
+{
+    if (amqp_read_frame(fd, frame_max, frame) < 0)
+        return -1;
+    if (frame->type != AMQP_CONTENT_HEADER || frame->channel != channel ||
+        frame->size < BASIC_CONTENT_HEADER_SIZE ||
+        amqp_get_u16(frame->payload) != AMQP_BASIC ||
+        amqp_get_u16(frame->payload + 2) != 0) {
+        errno = EPROTO;
+        return -1;
+    }
+    uint64_t length = amqp_get_u64(frame->payload + 4);
+    if (length > BROKER_MAX_BODY_SIZE) {
+        errno = EMSGSIZE;
+        return -1;
+    }
 
-void basic_deliver(int fd, char queue_name[], char data[]){
-  char buffer[MAXLINE+1];
-  int offset = 0;
-  uint32_t basic_deliver_length = 0;
-  uint16_t queue_name_size = strlen(queue_name);
-  queue_name_size = htons(queue_name_size);
-  basic_deliver_length += strlen(queue_name) + BASIC_DELIVER_SIZE_2 + 2;
-  basic_deliver_length = htonl(basic_deliver_length);
-  uint8_t type = 3;
-  uint16_t channel = 1;
-  channel = htons(channel);
-  uint32_t payload_size = strlen(data);
-  payload_size = htonl(payload_size);
-  uint64_t body_size = strlen(data);
-  body_size = htonll(body_size);
+    uint8_t *bytes = length != 0 ? malloc((size_t)length) : NULL;
+    if (length != 0 && !bytes)
+        return -1;
+    uint32_t offset = 0;
+    while (offset < length) {
+        if (amqp_read_frame(fd, frame_max, frame) < 0) {
+            free(bytes);
+            return -1;
+        }
+        if (frame->type != AMQP_CONTENT_BODY || frame->channel != channel ||
+            frame->size == 0 || frame->size > length - offset) {
+            free(bytes);
+            errno = EPROTO;
+            return -1;
+        }
+        memcpy(bytes + offset, frame->payload, frame->size);
+        offset += frame->size;
+    }
 
-  memcpy(buffer + offset, BASIC_DELIVER_1, BASIC_DELIVER_SIZE_1);
-  offset += BASIC_DELIVER_SIZE_1;
-  memcpy(buffer + offset, &basic_deliver_length, sizeof(uint32_t));
-  offset += sizeof(uint32_t);
-  memcpy(buffer + offset, BASIC_DELIVER_2, BASIC_DELIVER_SIZE_2);
-  offset += BASIC_DELIVER_SIZE_2;
-  memcpy(buffer + offset, &queue_name_size, sizeof(uint16_t));
-  offset += sizeof(uint16_t);
-  memcpy(buffer + offset, queue_name, strlen(queue_name));
-  offset += strlen(queue_name);
-  memcpy(buffer + offset, &end, 1);
-  offset += 1;
-  memcpy(buffer + offset, BASIC_DELIVER_CONTENT_HEADER_1, BASIC_DELIVER_CONTENT_HEADER_SIZE_1);
-  offset += BASIC_DELIVER_CONTENT_HEADER_SIZE_1;
-  memcpy(buffer + offset, &body_size, sizeof(uint64_t));
-  offset += sizeof(uint64_t);
-  memcpy(buffer + offset, BASIC_DELIVER_CONTENT_HEADER_2, BASIC_DELIVER_CONTENT_HEADER_SIZE_2);
-  offset += BASIC_DELIVER_CONTENT_HEADER_SIZE_2;
-  memcpy(buffer + offset, &type, sizeof(uint8_t));
-  offset += sizeof(uint8_t);
-  memcpy(buffer + offset, &channel, sizeof(uint16_t));
-  offset += sizeof(uint16_t);
-  memcpy(buffer + offset, &payload_size, sizeof(uint32_t));
-  offset += sizeof(uint32_t);
-  memcpy(buffer + offset, data, strlen(data));
-  offset += strlen(data);
-  memcpy(buffer + offset, &end, 1);
-  offset += 1;
-
-	write_exact(fd, buffer, offset);
+    *body = bytes;
+    *size = (uint32_t)length;
+    return 0;
 }
 
-//retorna 0 se leu o basic ack corretamente
-int read_basic_ack(int fd){
-  char queue_name[MAXLINE+1];
-	if(read_AMQP_frame(fd, queue_name) == 4) return 0;
-  return 1;
+int basic_consume_ok(int fd, uint16_t channel, const char *tag)
+{
+    uint8_t fields[1 + AMQP_SHORTSTR_MAX];
+    size_t size = amqp_put_shortstr(fields, tag);
+    return amqp_write_method(fd, channel, AMQP_BASIC, BASIC_CONSUME_OK, fields, size);
+}
+
+int basic_deliver(int fd, uint32_t frame_max, uint16_t channel,
+                  const struct amqp_subscription *subscription,
+                  uint64_t tag, const struct broker_delivery *message)
+{
+    uint8_t fields[2 * (1 + AMQP_SHORTSTR_MAX) + 10];
+    size_t offset = amqp_put_shortstr(fields, subscription->tag);
+    amqp_put_u64(fields + offset, tag);
+    offset += 8;
+    fields[offset++] = message->redelivered;
+    fields[offset++] = 0; /* The default exchange. */
+    offset += amqp_put_shortstr(fields + offset, subscription->queue);
+
+    uint8_t header[BASIC_CONTENT_HEADER_SIZE] = {0};
+    amqp_put_u16(header, AMQP_BASIC);
+    amqp_put_u64(header + 4, message->size);
+    if (amqp_write_method(fd, channel, AMQP_BASIC, BASIC_DELIVER, fields, offset) < 0 ||
+        amqp_write_frame(fd, AMQP_CONTENT_HEADER, channel, header, sizeof(header)) < 0)
+        return -1;
+
+    const uint32_t max_payload = frame_max - AMQP_FRAME_OVERHEAD;
+    for (uint32_t sent = 0; sent < message->size;) {
+        uint32_t amount = message->size - sent;
+        if (amount > max_payload)
+            amount = max_payload;
+        if (amqp_write_frame(fd, AMQP_CONTENT_BODY, channel,
+                             message->body + sent, amount) < 0)
+            return -1;
+        sent += amount;
+    }
+    return 0;
 }
