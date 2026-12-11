@@ -27,8 +27,6 @@ in the terminal and then:
 
 replacing `<port>` with the port number on which the server should listen.
 
-The map is composed of walls (`*`), pac-dots (`.`), ghosts (`F`), and empty spaces. Walls and ghosts are optional, but the maze must contain at least one pac-dot and one empty space.
-
 In addition, the central cell must be occupied by Pac-Man and therefore must be empty. For this reason, the map dimensions must be odd.
 
 To delete all files generated during compilation and documentation, the user should type:
